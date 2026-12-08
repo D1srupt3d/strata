@@ -132,6 +132,13 @@ func Plan(cfg config.Config, homeDir string, st state.State, goos, osRelease str
 			if it.CurrentModTime, err = modTime(homePath); err != nil {
 				return nil, err
 			}
+			if !explicit && goos != "windows" {
+				fi, err := os.Stat(homePath)
+				if err != nil {
+					return nil, err
+				}
+				it.Mode = keepMode(fi.Mode().Perm(), mode)
+			}
 			switch {
 			case bytes.Equal(current, desired):
 				it.Status = Clean
@@ -184,6 +191,10 @@ func Plan(cfg config.Config, homeDir string, st state.State, goos, osRelease str
 		homePath := filepath.Join(homeDir, filepath.FromSlash(rel))
 		current, err := os.ReadFile(homePath)
 		switch {
+		case err == nil && sameFileAs(homePath, homeDir, items):
+			// Managed under another name (a case-only rename on a
+			// case-insensitive $HOME): to this name it's already gone, so
+			// apply drops the entry and never deletes the file.
 		case err == nil:
 			it.Current = current
 			if it.CurrentModTime, err = modTime(homePath); err != nil {
@@ -195,6 +206,33 @@ func Plan(cfg config.Config, homeDir string, st state.State, goos, osRelease str
 		items = append(items, it)
 	}
 	return items, nil
+}
+
+// keepMode is the mode to write over an existing $HOME file when no
+// [permissions] rule decides it: the file's own mode, never loosened, plus
+// the exec bits want has, for each class that can already read the file.
+// 644 and 755 are only defaults for new files.
+func keepMode(have, want os.FileMode) os.FileMode {
+	return have | (have&0o444)>>2&want&0o111
+}
+
+// sameFileAs reports whether path is, on disk, the same file as a $HOME
+// path one of items manages.
+func sameFileAs(path, homeDir string, items []Item) bool {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	for _, it := range items {
+		if it.Status == Removed || it.Current == nil {
+			continue
+		}
+		other, err := os.Stat(filepath.Join(homeDir, filepath.FromSlash(it.Rel)))
+		if err == nil && os.SameFile(fi, other) {
+			return true
+		}
+	}
+	return false
 }
 
 func modTime(path string) (time.Time, error) {
@@ -267,7 +305,7 @@ func (it Item) Blocked(st state.State, prune Prune) bool {
 	switch it.Status {
 	case Drifted, Conflict, Unmanaged:
 		return true
-	case Update, Chmod:
+	case Create, Update, Chmod: // Create: a dangling link reads as no file
 		return it.Symlink
 	case Removed:
 		return prune.Selects(it.Rel) && it.Current != nil && fsutil.Hash(it.Current) != st.Files[it.Rel]

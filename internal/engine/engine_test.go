@@ -746,3 +746,114 @@ func TestDiffHeaders(t *testing.T) {
 		}
 	}
 }
+
+// applyAll plans and applies, failing the test on any error.
+func applyAll(t *testing.T, cfg config.Config, home string, st *state.State, force bool, prune Prune) {
+	t.Helper()
+	items, err := Plan(cfg, home, *st, "darwin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(items, home, st, force, prune); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With no [permissions] rule, 644 is only a default for new files: an
+// update must keep a mode the user tightened by hand (chmod 600 ~/.netrc),
+// adding exec bits only where the source has them and the class can read.
+func TestUpdateKeepsHandTightenedMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no POSIX modes")
+	}
+	for _, tc := range []struct {
+		name       string
+		srcMode    os.FileMode
+		have, want os.FileMode
+	}{
+		{"plain file stays 600", 0o644, 0o600, 0o600},
+		{"plain file stays 640", 0o644, 0o640, 0o640},
+		{"script gains exec only where readable", 0o755, 0o600, 0o700},
+		{"script keeps group read", 0o755, 0o640, 0o750},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, home := fixture(t)
+			src := filepath.Join(cfg.RepoDir, "base", ".zshrc")
+			st := state.State{Files: map[string]string{}}
+			applyAll(t, cfg, home, &st, false, nil)
+			dest := filepath.Join(home, ".zshrc")
+			if err := os.Chmod(dest, tc.have); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, src, "base zshrc v2\n")
+			if err := os.Chmod(src, tc.srcMode); err != nil {
+				t.Fatal(err)
+			}
+			applyAll(t, cfg, home, &st, false, nil)
+			fi, err := os.Stat(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fi.Mode().Perm(); got != tc.want {
+				t.Errorf("mode after update = %o, want %o", got, tc.want)
+			}
+		})
+	}
+}
+
+// A $HOME symlink whose target is missing (a synced folder not there yet,
+// an unmounted drive) reads as "no file", but it's still a link the user
+// made: a plain apply refuses, --force replaces it.
+func TestCreateRefusesDanglingSymlink(t *testing.T) {
+	cfg, home := fixture(t)
+	link := filepath.Join(home, ".zshrc")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "not-mounted", "zshrc"), link); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	st := state.State{Files: map[string]string{}}
+	items, err := Plan(cfg, home, st, "darwin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(items, home, &st, false, nil); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("apply err = %v, want a refusal naming the symlink", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("plain apply replaced the dangling symlink (err %v)", err)
+	}
+	if _, err := Apply(items, home, &st, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(link); err != nil || string(got) != "base zshrc\n" {
+		t.Errorf("--force didn't write the file: %q, %v", got, err)
+	}
+}
+
+// On a case-insensitive $HOME (macOS, Windows), renaming a folder's case in
+// the repo leaves the old spelling in state.json pointing at the very file
+// the new spelling manages. --prune must not delete it. Linux is case-
+// sensitive, so a symlinked folder stands in for the second spelling.
+func TestPruneKeepsFileManagedUnderAnotherName(t *testing.T) {
+	cfg, home := fixture(t)
+	mustWrite(t, filepath.Join(cfg.RepoDir, "base", ".config", "Code", "settings.json"), "{}\n")
+	st := state.State{Files: map[string]string{}}
+	applyAll(t, cfg, home, &st, false, nil)
+
+	if err := os.Rename(filepath.Join(cfg.RepoDir, "base", ".config", "Code"), filepath.Join(cfg.RepoDir, "base", ".config", "code")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("Code", filepath.Join(home, ".config", "code")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	applyAll(t, cfg, home, &st, false, PruneAll)
+
+	if got, err := os.ReadFile(filepath.Join(home, ".config", "Code", "settings.json")); err != nil || string(got) != "{}\n" {
+		t.Errorf("apply --prune deleted the file still managed as .config/code/settings.json: %q, %v", got, err)
+	}
+	if _, ok := st.Files[".config/Code/settings.json"]; ok {
+		t.Error("the old spelling is still in state.json")
+	}
+	if _, ok := st.Files[".config/code/settings.json"]; !ok {
+		t.Error("the new spelling isn't in state.json")
+	}
+}

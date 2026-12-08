@@ -350,7 +350,8 @@ name  = "Your Name"
 email = "you@work.example"
 
 # glob → octal mode (000-777). The longest matching pattern wins.
-# Without a rule: 644, or 755 if the repo copy is executable.
+# Without a rule: new files get 644, or 755 if the repo copy is executable;
+# existing files keep their mode (an executable repo copy adds the exec bit).
 [permissions]
 ".ssh/**" = "600"
 
