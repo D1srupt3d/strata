@@ -67,7 +67,7 @@ func get(ctx context.Context, c *http.Client, url string, max int64, accept stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, statusError{url, resp.Status, resp.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
@@ -78,5 +78,14 @@ func get(ctx context.Context, c *http.Client, url string, max int64, accept stri
 	}
 	return b, nil
 }
+
+// statusError is a non-200 answer, kept typed so a caller can tell "no such
+// release" (404) apart from other failures.
+type statusError struct {
+	url, status string
+	code        int
+}
+
+func (e statusError) Error() string { return fmt.Sprintf("GET %s: %s", e.url, e.status) }
 
 func defaultClient() *http.Client { return &http.Client{Timeout: 5 * time.Minute} }

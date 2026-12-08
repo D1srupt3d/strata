@@ -278,7 +278,7 @@ Move the folder, then update `repo` in `machine.toml`. Nothing is rewritten.
 | `strata rm <file>` | Delete a file from its winning layer, then apply |
 | `strata sync` | `git pull --ff-only` in the repo, then apply |
 | `strata init` | Set up this machine: clone or use a repo, choose role layers, first apply |
-| `strata upgrade` | Replace strata with the latest signed release (`--check` to only look) |
+| `strata upgrade [version]` | Replace strata with the latest signed release, or the one named (`--check` to only look) |
 | `strata uninstall` | Remove strata itself - not your dotfiles (`-n` to preview) |
 
 Every command has full help with examples: `strata <command> --help`.
@@ -316,7 +316,7 @@ If no other layer provides the file, apply deletes it from `$HOME` too. If an ea
 <details>
 <summary><code>upgrade</code> - what gets verified</summary>
 
-Nothing is replaced until every check passes: the release is newer (never a downgrade), `checksums.txt` has a valid signature from the strata release key, the signed checksums list this platform's archive, the archive's SHA-256 matches, and the new binary runs and reports that version. If anything fails, your strata is left exactly as it was.
+Nothing is replaced until every check passes: the release is newer (never a downgrade, unless you name the version: `strata upgrade 2026.11.1` is how you back out of a bad release), `checksums.txt` has a valid signature from the strata release key, the signed checksums list this platform's archive, the archive's SHA-256 matches, and the new binary runs and reports that version. If anything fails, your strata is left exactly as it was.
 
 Only release builds upgrade themselves. Homebrew installs use `brew upgrade strata`; source builds update with `git pull && sh install.sh`. strata never touches the network unless you run `upgrade` or `get.sh`.
 

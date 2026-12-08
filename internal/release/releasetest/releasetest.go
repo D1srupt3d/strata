@@ -154,7 +154,8 @@ func (r Release) ArchiveName() string {
 }
 
 // Serve starts an httptest server for rel and returns the URL of its
-// releases/latest endpoint. The JSON mirrors GitHub's (pretty-printed, same
+// releases/latest endpoint; rel is also served at releases/tags/<rel.Tag>,
+// and any other tag is a 404. The JSON mirrors GitHub's (pretty-printed, same
 // field names), and assets download from the same server.
 func Serve(t testing.TB, rel Release) string {
 	t.Helper()
@@ -184,10 +185,12 @@ func Serve(t testing.TB, rel Release) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux.HandleFunc("/repos/D1srupt3d/strata/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
+	serveJSON := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(body)
-	})
+	}
+	mux.HandleFunc("/repos/D1srupt3d/strata/releases/latest", serveJSON)
+	mux.HandleFunc("/repos/D1srupt3d/strata/releases/tags/"+rel.Tag, serveJSON)
 	mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
 		data, ok := rel.Assets[strings.TrimPrefix(r.URL.Path, "/download/")]
 		if !ok {

@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -269,5 +270,95 @@ func TestUpgradeReportsHTTPErrors(t *testing.T) {
 	_, err := Upgrade(context.Background(), env.opts)
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("err = %v, want it to report the 404", err)
+	}
+}
+
+// Naming a version is how you back out of a bad release: it installs that
+// release even when it's older, with every other check still applied.
+func TestUpgradeToNamedOlderVersion(t *testing.T) {
+	s := releasetest.NewSigner(t)
+	rel := releasetest.NewRelease(t, s, Namespace, "2026.9.0", "linux", "amd64", fakeBinary("2026.9.0"))
+	env := newEnv(t, s, rel, "linux", "2026.9.1")
+	env.opts.Want = mustVersion(t, "2026.9.0")
+
+	res, err := Upgrade(context.Background(), env.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Upgraded || res.From.String() != "2026.9.1" || res.To.String() != "2026.9.0" {
+		t.Errorf("result = %+v, want 2026.9.1 → 2026.9.0 installed", res)
+	}
+	if got := env.targetContent(t); got != string(fakeBinary("2026.9.0")) {
+		t.Errorf("target not replaced with the named release: %q", got)
+	}
+}
+
+func TestUpgradeToNamedVersionAlreadyInstalled(t *testing.T) {
+	s := releasetest.NewSigner(t)
+	rel := releasetest.NewRelease(t, s, Namespace, "2026.9.1", "linux", "amd64", fakeBinary("2026.9.1"))
+	env := newEnv(t, s, rel, "linux", "2026.9.1")
+	env.opts.Want = mustVersion(t, "2026.9.1")
+
+	if res, err := Upgrade(context.Background(), env.opts); err != nil || res.Upgraded {
+		t.Fatalf("Upgrade = %+v, %v; want a no-op", res, err)
+	}
+	if got := env.targetContent(t); got != "OLD" {
+		t.Errorf("target changed: %q", got)
+	}
+	env.opts.Force = true
+	if res, err := Upgrade(context.Background(), env.opts); err != nil || !res.Upgraded {
+		t.Fatalf("Upgrade(--force) = %+v, %v; want a reinstall", res, err)
+	}
+}
+
+func TestUpgradeToMissingVersion(t *testing.T) {
+	s := releasetest.NewSigner(t)
+	rel := releasetest.NewRelease(t, s, Namespace, "2026.9.1", "linux", "amd64", fakeBinary("2026.9.1"))
+	env := newEnv(t, s, rel, "linux", "2026.9.1")
+	env.opts.Want = mustVersion(t, "2026.7.0")
+
+	_, err := Upgrade(context.Background(), env.opts)
+	if err == nil || !strings.Contains(err.Error(), "no release v2026.7.0") {
+		t.Errorf("err = %v, want it to say there's no release v2026.7.0", err)
+	}
+	if got := env.targetContent(t); got != "OLD" {
+		t.Errorf("target changed: %q", got)
+	}
+}
+
+// retag rewrites one release tag in request paths, so the server answers a
+// request for one release with another's.
+type retag struct{ from, to string }
+
+func (r retag) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Path = strings.Replace(req.URL.Path, "/tags/"+r.from, "/tags/"+r.to, 1)
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// If the server answers with a different release than the one named, don't
+// install it: the signature covers the files, not which release you asked for.
+func TestUpgradeToNamedVersionRefusesADifferentRelease(t *testing.T) {
+	s := releasetest.NewSigner(t)
+	rel := releasetest.NewRelease(t, s, Namespace, "2026.8.0", "linux", "amd64", fakeBinary("2026.8.0"))
+	env := newEnv(t, s, rel, "linux", "2026.9.1")
+	env.opts.Want = mustVersion(t, "2026.9.0")
+	env.opts.Client = &http.Client{Transport: retag{"v2026.9.0", "v2026.8.0"}}
+
+	_, err := Upgrade(context.Background(), env.opts)
+	if err == nil || !strings.Contains(err.Error(), "2026.8.0") {
+		t.Errorf("err = %v, want a refusal naming the release it got", err)
+	}
+	if got := env.targetContent(t); got != "OLD" {
+		t.Errorf("target changed: %q", got)
+	}
+}
+
+// The release for a named version is found next to releases/latest; any
+// other API URL can't be turned into a release lookup.
+func TestUpgradeToNamedVersionNeedsALatestURL(t *testing.T) {
+	o := Options{APIURL: "http://example.invalid/releases", Want: Version{2026, 9, 0}}
+	if _, err := Upgrade(context.Background(), o); err == nil || !strings.Contains(err.Error(), "releases/latest") {
+		t.Errorf("err = %v, want it to explain the API URL can't be used", err)
 	}
 }
