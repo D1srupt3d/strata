@@ -164,3 +164,48 @@ func TestUpgradeRemovesLeftoverOldBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// `strata upgrade <version>` installs that release, older ones included,
+// and says so in words: backing out of a bad release shouldn't read like
+// an upgrade.
+func TestUpgradeToNamedVersion(t *testing.T) {
+	bin := upgradeSandbox(t, "2026.9.1", "2026.9.0", "release")
+	out, err := run(t, "upgrade", "v2026.9.0")
+	if err != nil {
+		t.Fatalf("upgrade v2026.9.0: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "downgraded strata 2026.9.1 → 2026.9.0") || !strings.Contains(out, "'strata upgrade'") {
+		t.Errorf("want the downgrade and how to get back to the latest:\n%s", out)
+	}
+	if got := readFile(t, bin); got != string(fakeStrata("2026.9.0")) {
+		t.Errorf("binary not replaced: %q", got)
+	}
+}
+
+func TestUpgradeToInstalledVersion(t *testing.T) {
+	bin := upgradeSandbox(t, "2026.9.1", "2026.9.1", "release")
+	out, err := run(t, "upgrade", "2026.9.1")
+	if err != nil || !strings.Contains(out, "already installed") {
+		t.Errorf("upgrade 2026.9.1 on 2026.9.1: %v\n%s", err, out)
+	}
+	if got := readFile(t, bin); got != "OLD" {
+		t.Errorf("binary changed: %q", got)
+	}
+}
+
+func TestUpgradeRefusesBadVersionArgs(t *testing.T) {
+	bin := upgradeSandbox(t, "2026.9.1", "2026.9.0", "release")
+	for _, args := range [][]string{
+		{"upgrade", "latest"},
+		{"upgrade", "2026.09.0x"},
+		{"upgrade", "--check", "2026.9.0"},
+		{"upgrade", "2026.9.0", "2026.8.0"},
+	} {
+		if out, err := run(t, args...); err == nil {
+			t.Errorf("%v succeeded:\n%s", args, out)
+		}
+	}
+	if got := readFile(t, bin); got != "OLD" {
+		t.Errorf("binary changed: %q", got)
+	}
+}

@@ -21,9 +21,9 @@ var upgradeKeys = release.TrustedKeys
 func newUpgradeCmd() *cobra.Command {
 	var check, force bool
 	cmd := &cobra.Command{
-		Use:     "upgrade",
+		Use:     "upgrade [version]",
 		Aliases: []string{"update"},
-		Short:   "Replace this strata with the latest signed release",
+		Short:   "Replace this strata with the latest (or a named) signed release",
 		Long: `Downloads the latest strata release from GitHub, verifies it, and replaces
 this binary with it. strata never touches the network unless you run this.
 
@@ -33,15 +33,31 @@ newer than this build, the archive's SHA-256, and that the new binary runs
 and reports the expected version. If any check fails, the installed strata
 is left exactly as it was.
 
+Name a version to install that release instead - an older one too, which is
+how you back out of a bad release. It gets every check above except "newer
+than this build"; a plain 'strata upgrade' later goes back to the latest.
+
 Only release builds replace themselves:
   - Homebrew installs: use 'brew upgrade strata'.
   - Built from source (install.sh, go build): update it the way you built it
     - 'git pull && sh install.sh' - or switch to release builds with get.sh.`,
-		Example: `  strata upgrade           install the latest release
-  strata upgrade --check   is there a newer release? (exit 1 if so)
-  strata upgrade --force   reinstall the current release`,
-		Args: cobra.NoArgs,
+		Example: `  strata upgrade             install the latest release
+  strata upgrade 2026.11.1   install that release (older ones too)
+  strata upgrade --check     is there a newer release? (exit 1 if so)
+  strata upgrade --force     reinstall the current release`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var want release.Version
+			if len(args) == 1 {
+				if check {
+					return errors.New("--check asks about the latest release - drop the version")
+				}
+				v, err := release.ParseVersion(args[0])
+				if err != nil {
+					return err
+				}
+				want = v
+			}
 			out := cmd.OutOrStdout()
 			ctx := cmd.Context()
 			if ctx == nil {
@@ -69,6 +85,7 @@ Only release builds replace themselves:
 				Target:  target,
 				Trusted: upgradeKeys,
 				Force:   force,
+				Want:    want,
 			}
 
 			if channel != "release" {
@@ -105,11 +122,16 @@ Only release builds replace themselves:
 			if err != nil {
 				return err
 			}
-			if !res.Upgraded {
+			switch {
+			case !res.Upgraded && len(args) == 1:
+				fmt.Fprintf(out, "strata %s is already installed (--force reinstalls it)\n", res.From)
+			case !res.Upgraded:
 				fmt.Fprintf(out, "strata %s is up to date\n", res.From)
-				return nil
+			case res.To.Less(res.From):
+				fmt.Fprintf(out, "downgraded strata %s → %s (a plain 'strata upgrade' goes back to the latest)\n", res.From, res.To)
+			default:
+				fmt.Fprintf(out, "upgraded strata %s → %s\n", res.From, res.To)
 			}
-			fmt.Fprintf(out, "upgraded strata %s → %s\n", res.From, res.To)
 			return nil
 		},
 	}

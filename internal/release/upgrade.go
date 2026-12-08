@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -23,6 +24,9 @@ type Options struct {
 	Target       string       // path of the binary to replace
 	Trusted      []string     // release-signing keys (authorized_keys lines)
 	Force        bool         // reinstall even when Current is the latest
+	// Want names a release to install instead of the latest - older ones
+	// too, which is how you back out of a bad release. Zero means latest.
+	Want Version
 	// RunVersion runs a binary with --version and returns its output: the
 	// smoke test that the new binary starts before it replaces the old one.
 	// nil means execute it.
@@ -63,9 +67,28 @@ func Latest(ctx context.Context, o Options) (Version, bool, error) {
 	return v, o.Current.Less(v), nil
 }
 
-// Upgrade replaces o.Target with the newest signed release. Everything is
-// verified before o.Target is touched, in this order: the release is not a
-// downgrade; checksums.txt carries a valid signature from a trusted key in
+// fetch reads the release to install: o.Want's, from the releases/tags
+// endpoint next to releases/latest, or the latest.
+func (o Options) fetch(ctx context.Context, c *http.Client) (latestRelease, error) {
+	if o.Want == (Version{}) {
+		return fetchLatest(ctx, c, o.api())
+	}
+	base, ok := strings.CutSuffix(o.api(), "/latest")
+	if !ok {
+		return latestRelease{}, fmt.Errorf("can't look up release %s: %s isn't a releases/latest URL", o.Want, o.api())
+	}
+	rel, err := fetchLatest(ctx, c, base+"/tags/v"+o.Want.String())
+	var se statusError
+	if errors.As(err, &se) && se.code == http.StatusNotFound {
+		return rel, fmt.Errorf("there's no release v%s (the list: https://github.com/D1srupt3d/strata/releases)", o.Want)
+	}
+	return rel, err
+}
+
+// Upgrade replaces o.Target with the newest signed release, or with o.Want
+// when set. Everything is verified before o.Target is touched, in this
+// order: the release is the one named (o.Want) or not a downgrade (latest);
+// checksums.txt carries a valid signature from a trusted key in
 // Namespace; the signed checksums list this platform's archive by its exact
 // versioned name (binding the version to what was signed); the archive's
 // SHA-256 matches; the archive holds the binary; and the new binary runs and
@@ -73,17 +96,20 @@ func Latest(ctx context.Context, o Options) (Version, bool, error) {
 // exactly as it was.
 func Upgrade(ctx context.Context, o Options) (Result, error) {
 	c := o.client()
-	rel, err := fetchLatest(ctx, c, o.api())
+	rel, err := o.fetch(ctx, c)
 	if err != nil {
 		return Result{}, err
 	}
 	to, err := ParseVersion(rel.Tag)
 	if err != nil {
-		return Result{}, fmt.Errorf("latest release tag: %w", err)
+		return Result{}, fmt.Errorf("release tag: %w", err)
 	}
 	res := Result{From: o.Current, To: to}
+	named := o.Want != (Version{})
 	switch {
-	case to.Less(o.Current):
+	case named && to != o.Want:
+		return res, fmt.Errorf("asked for release %s but got %s - refusing to install it", o.Want, to)
+	case !named && to.Less(o.Current):
 		return res, fmt.Errorf("the latest release (%s) is older than this strata (%s) - refusing to downgrade", to, o.Current)
 	case to == o.Current && !o.Force:
 		return res, nil
