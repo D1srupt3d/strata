@@ -89,3 +89,36 @@ func TestRmIgnoresAnEditedRemovedFile(t *testing.T) {
 		t.Errorf("$HOME .tmux.conf = %q, want the edit kept", got)
 	}
 }
+
+// A target that reads clean but whose state.json hash is stale (both sides
+// changed to the same content outside strata) must not leave rm half done:
+// source deleted, then the apply refusing it as "edited since the last apply".
+func TestRmCleanFileWithStaleHash(t *testing.T) {
+	s := sandbox(t)
+	writeFile(t, s.repo("base/.tmux.conf"), "v1\n")
+	if _, err := run(t, "apply"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, s.repo("base/.tmux.conf"), "v2\n")
+	writeFile(t, s.home(".tmux.conf"), "v2\n")
+	if out, err := run(t, "rm", ".tmux.conf"); err != nil {
+		t.Fatalf("rm: %v\n%s", err, out)
+	}
+	if exists(s.repo("base/.tmux.conf")) || exists(s.home(".tmux.conf")) {
+		t.Error("rm didn't remove the file from both the repo and $HOME")
+	}
+}
+
+// An identical $HOME file that was never applied has no state entry; rm
+// still "stops managing it AND removes it from $HOME", as its help says.
+func TestRmCleanFileNeverApplied(t *testing.T) {
+	s := sandbox(t)
+	writeFile(t, s.repo("base/.tmux.conf"), "same\n")
+	writeFile(t, s.home(".tmux.conf"), "same\n")
+	if out, err := run(t, "rm", ".tmux.conf"); err != nil {
+		t.Fatalf("rm: %v\n%s", err, out)
+	}
+	if exists(s.home(".tmux.conf")) {
+		t.Error("rm left the file in $HOME")
+	}
+}

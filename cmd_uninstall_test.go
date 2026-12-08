@@ -210,3 +210,24 @@ func TestUninstallLeavesHomebrewBinary(t *testing.T) {
 		t.Errorf("expected a pointer to 'brew uninstall strata', got:\n%s", out)
 	}
 }
+
+// A profile that's a symlink (stow, a hand-made link) keeps being a link:
+// uninstall edits the file it points to.
+func TestUninstallKeepsSymlinkedProfile(t *testing.T) {
+	home, _, _, _, _ := setupInstall(t)
+	real := filepath.Join(home, "dotfiles", "zprofile")
+	writeFile(t, real, "export LANG=en_US.UTF-8\n\n# added by strata install.sh\nexport PATH=\"$HOME/.local/bin:$PATH\"\n")
+	link := filepath.Join(home, ".zprofile")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("can't create symlinks here: %v", err)
+	}
+	if out, err := run(t, "uninstall", "--yes"); err != nil {
+		t.Fatalf("uninstall: %v\n%s", err, out)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.zprofile isn't a symlink anymore (err %v)", err)
+	}
+	if body := readFile(t, real); strings.Contains(body, rcMarker) || !strings.Contains(body, "export LANG") {
+		t.Errorf("linked profile not cleaned properly:\n%s", body)
+	}
+}

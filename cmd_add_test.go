@@ -399,3 +399,39 @@ func TestAddDryRun(t *testing.T) {
 		t.Error("--dry-run wrote state.json")
 	}
 }
+
+// strata's own machine.toml and state.json live under $HOME by default
+// (~/.config/strata, ~/.local/state/strata). Adding the folders around them
+// must skip them: in base/ they'd hand this machine's settings to every
+// machine, and read as drifted or unmanaged everywhere else.
+func TestAddSkipsStrataOwnFiles(t *testing.T) {
+	s := sandbox(t)
+	machine := s.home(".config/strata/machine.toml")
+	writeFile(t, machine, readFile(t, s.Machine))
+	t.Setenv("STRATA_CONFIG", machine)
+	t.Setenv("STRATA_STATE", s.home(".local/state/strata/state.json"))
+	writeFile(t, s.home(".config/nvim/init.lua"), "init\n")
+	writeFile(t, s.home(".local/state/strata/state.json"), "{}\n")
+	writeFile(t, s.home(".local/state/strata/state.json.lock"), "")
+	writeFile(t, s.home(".local/bin/tool"), "tool\n")
+
+	out, err := run(t, "add", "~/.config", "~/.local")
+	if err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+	for _, f := range []string{".config/strata/machine.toml", ".local/state/strata/state.json", ".local/state/strata/state.json.lock"} {
+		if exists(s.repo("base/" + f)) {
+			t.Errorf("add copied strata's own %s into base/", f)
+		}
+	}
+	if !exists(s.repo("base/.config/nvim/init.lua")) || !exists(s.repo("base/.local/bin/tool")) {
+		t.Errorf("add skipped the user's files:\n%s", out)
+	}
+	if !strings.Contains(out, "skipped") {
+		t.Errorf("add didn't say it skipped anything:\n%s", out)
+	}
+
+	if out, err := run(t, "add", "~/.config/strata/machine.toml"); err == nil {
+		t.Errorf("add of machine.toml itself succeeded:\n%s", out)
+	}
+}

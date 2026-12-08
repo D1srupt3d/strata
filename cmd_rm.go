@@ -7,7 +7,25 @@ import (
 	"github.com/spf13/cobra"
 
 	"strata/internal/engine"
+	"strata/internal/fsutil"
+	"strata/internal/state"
 )
+
+// recordApplied saves rel's hash as last applied, under the state lock and
+// on a fresh copy of the state, so another strata's updates aren't dropped.
+func recordApplied(statePath, rel, hash string) error {
+	unlock, err := state.Lock(statePath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+	st.Files[rel] = hash
+	return st.Save(statePath)
+}
 
 func newRmCmd() *cobra.Command {
 	return &cobra.Command{
@@ -40,16 +58,17 @@ rm refuses before deleting anything, so it never stops half done.`,
 			if err != nil {
 				return err
 			}
-			source := ""
+			var target engine.Item
 			var blocked []engine.Item
 			for _, it := range items {
 				if it.Rel == rel {
-					source = it.Source
+					target = it
 				}
 				if it.Blocked(app.State, nil) { // other removed files are kept, so they never block rm
 					blocked = append(blocked, it)
 				}
 			}
+			source := target.Source
 			if source == "" {
 				return fmt.Errorf("%s is not managed by any layer on this machine", rel)
 			}
@@ -59,6 +78,17 @@ rm refuses before deleting anything, so it never stops half done.`,
 			if len(blocked) > 0 {
 				return fmt.Errorf("not removing %s: the apply that follows would refuse these local changes:%s\nresolve them first ('strata add <file>' keeps yours, 'strata apply --force' takes the repo's), then run strata rm again",
 					rel, engine.BlockedList(blocked))
+			}
+			// A clean target with a stale or missing state.json hash (an
+			// identical file never applied, or both sides changed outside
+			// strata) would read as edited-since-the-last-apply once its
+			// source is gone, and the apply below would refuse after the
+			// delete. Its $HOME copy is the repo's, so record it first, as
+			// apply does for clean files.
+			if target.Status == engine.Clean || target.Status == engine.Chmod {
+				if err := recordApplied(app.Paths.State, rel, fsutil.Hash(target.Desired)); err != nil {
+					return err
+				}
 			}
 			if err := os.Remove(source); err != nil {
 				return err
