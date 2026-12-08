@@ -59,8 +59,9 @@ to --layer). Every path is checked before anything is written, so one bad
 path means nothing is added.
 
 A directory adds every file under it, each to its own winning layer. The
-walk skips ignored files (the same ignore rules apply uses), .git folders
-and symlinks, and says how many it skipped. Your home directory itself is
+walk skips ignored files (the same ignore rules apply uses), .git folders,
+symlinks and strata's own machine.toml and state files, and says how many
+it skipped. Your home directory itself is
 refused, and a directory with nothing to add is an error. Preview a big one
 with --dry-run first: it lists each file and its layer, and writes nothing.
 
@@ -106,6 +107,7 @@ captured contains the expanded values - restore the {{tokens}} by hand.`,
 				mode        os.FileMode
 			}
 			var rels, notes []string
+			own := ownFiles(app.Paths)
 			for _, arg := range args {
 				rel, err := relFromArg(arg, app.Paths.Home)
 				if err != nil {
@@ -119,6 +121,9 @@ captured contains the expanded values - restore the {{tokens}} by hand.`,
 					return err
 				}
 				if !info.IsDir() {
+					if own[rel] {
+						return fmt.Errorf("%s is strata's own file (this machine's settings and state) - it doesn't belong in the repo", rel)
+					}
 					rels = append(rels, rel)
 					continue
 				}
@@ -126,11 +131,17 @@ captured contains the expanded values - restore the {{tokens}} by hand.`,
 				if err != nil {
 					return err
 				}
+				found = slices.DeleteFunc(found, func(f string) bool {
+					if own[f] {
+						skipped++
+					}
+					return own[f]
+				})
 				if len(found) == 0 {
-					return fmt.Errorf("nothing to add under %s: no files, or only ones strata skips (ignore patterns, .git folders, symlinks)", rel)
+					return fmt.Errorf("nothing to add under %s: no files, or only ones strata skips (ignore patterns, .git folders, symlinks, strata's own files)", rel)
 				}
 				if skipped > 0 {
-					notes = append(notes, fmt.Sprintf("note: skipped %d under %s (ignore patterns, .git folders and symlinks aren't added)", skipped, rel))
+					notes = append(notes, fmt.Sprintf("note: skipped %d under %s (ignore patterns, .git folders, symlinks and strata's own files aren't added)", skipped, rel))
 				}
 				rels = append(rels, found...)
 			}
@@ -235,6 +246,19 @@ captured contains the expanded values - restore the {{tokens}} by hand.`,
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "show what would be added, and where, without writing")
 	cmd.Flags().StringVar(&layer, "layer", "", "target layer: a folder in the repo or one of this machine's layers (default: winning layer, else base)")
 	return cmd
+}
+
+// ownFiles is strata's own files that live under $HOME, home-relative:
+// machine.toml, state.json and its lock. In the repo they'd hand this
+// machine's settings to every machine, so add never puts them there.
+func ownFiles(p paths) map[string]bool {
+	own := map[string]bool{}
+	for _, f := range []string{p.Machine, p.State, p.State + ".lock"} {
+		if rel, err := filepath.Rel(p.Home, f); err == nil && filepath.IsLocal(rel) {
+			own[filepath.ToSlash(rel)] = true
+		}
+	}
+	return own
 }
 
 // filesUnder lists the regular files under the home-relative directory dir,

@@ -173,6 +173,11 @@ func orderBinLast(files []string, bin string) []string {
 // stripRCLine removes the installer's marker comment and the PATH export line
 // directly below it, plus one blank line the installer left above the marker.
 func stripRCLine(path string) error {
+	// Edit the file a symlinked profile points to: the write renames a new
+	// file over path, which would replace the link with a regular file.
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
