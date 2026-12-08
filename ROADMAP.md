@@ -221,6 +221,36 @@ Cobra; the installers still don't load it, because that means editing
 `.zshrc`, which strata manages. One line in your repo's `.zshrc` does it,
 and the README says which.
 
+## done - 2026.12.0: a way back, and a bug hunt
+
+`strata upgrade 2026.11.1` installs that exact release, older ones included.
+Plain `upgrade` still never downgrades - a re-served old release must never
+install on its own - but naming the version is the explicit, eyes-open
+exception, and it's how I back out of a bad release without get.sh and a
+manual cleanup. Every other check still runs, and if GitHub answers with a
+different release than the one I named, it refuses. (A positional argument,
+not `--version`: that flag already means "print my version".)
+
+Then a bug hunt across the whole codebase, where a bug only counted once a
+failing test proved it. The ones that mattered:
+
+- an update rewrote a file I'd `chmod 600`-ed by hand (no `[permissions]`
+  rule) back to 644. 644 is a default for new files; an existing file now
+  keeps its mode.
+- a `$HOME` symlink whose target was missing (Dropbox not synced yet) read as
+  "no file" and got replaced without `--force`.
+- on macOS, renaming a folder's case in the repo made `apply --prune` delete
+  the file it had just adopted under the new spelling.
+- `strata add ~/.config` swept this machine's own machine.toml into `base/`,
+  for every machine to get.
+- `strata rm` could stop half done, and left a never-applied identical file
+  in `$HOME`.
+- `uninstall` turned a symlinked `.zprofile` into a regular file.
+
+Plus housekeeping: the Homebrew cask's quarantine hook moved to Homebrew's
+declarative `postflight_steps` (GoReleaser had deprecated the old form), Go
+1.26.11 for a `net/http` fix, and the month's dependency updates.
+
 ## soon-ish
 
 **Rehearse a key rotation.** The release-signing key is a single point of
@@ -252,9 +282,6 @@ Stuff I'd take a weekend on if the itch hits, in rough order of likelihood:
   than CI.
 - **opt-in update notice** - a cached, at-most-daily "update available" line
   in the TUI. Off by default; the no-background-network rule stands.
-- **`strata upgrade --version`** - deliberately install a specific older
-  signed release to back out a bad one. Plain `upgrade` still never
-  downgrades; this would be the explicit, eyes-open exception.
 
 ## not doing
 
